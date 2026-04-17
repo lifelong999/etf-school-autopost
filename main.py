@@ -6,6 +6,7 @@ import re
 import base64
 import json
 from datetime import datetime
+from typing import Optional
 
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
@@ -22,8 +23,50 @@ GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 HF_TOKEN = os.environ.get("HF_TOKEN")
 IMGBB_API_KEY = os.environ.get("IMGBB_API_KEY")
 
-GEMINI_TEXT_URL = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+# 📌 모델 우선순위
+GEMINI_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-3-flash-preview", # 최신 모델/프리뷰 버전 등 필요에 따라 수정 가능
+]
 
+# 📌 재시도 설정 (지수 백오프)
+RETRY_CONFIG = {
+    "max_attempts": 8,           
+    "base_time_seconds": 1,      
+    "max_wait_seconds": 120,     # 최대 2분
+}
+
+# ====================== 지수 백오프 기반 Gemini 호출 로직 ======================
+def call_gemini_with_retry(prompt: str) -> Optional[str]:
+    for model_idx, model_name in enumerate(GEMINI_MODELS):
+        print(f"\n🤖 시도 중: [{model_idx + 1}/{len(GEMINI_MODELS)}] {model_name}")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+        payload = {"contents": [{"parts": [{"text": prompt}]}]}
+
+        for attempt in range(1, RETRY_CONFIG["max_attempts"] + 1):
+            try:
+                print(f"  📍 시도 {attempt}/{RETRY_CONFIG['max_attempts']}", end="")
+                response = requests.post(url, json=payload, timeout=150)
+
+                if response.status_code == 200:
+                    print(" ✅")
+                    return response.json()['candidates'][0]['content']['parts'][0]['text']
+                elif 400 <= response.status_code < 500:
+                    print(f" ❌ ({response.status_code}) - 다음 모델 시도")
+                    break 
+                elif response.status_code >= 500:
+                    if attempt < RETRY_CONFIG["max_attempts"]:
+                        wait_time = min((2 ** (attempt - 1)) * RETRY_CONFIG["base_time_seconds"], RETRY_CONFIG["max_wait_seconds"])
+                        print(f" ⚠️ 대기 {wait_time}초...")
+                        time.sleep(wait_time)
+                    continue
+            except Exception as e:
+                if attempt < RETRY_CONFIG["max_attempts"]:
+                    wait_time = min((2 ** (attempt - 1)) * RETRY_CONFIG["base_time_seconds"], RETRY_CONFIG["max_wait_seconds"])
+                    time.sleep(wait_time)
+                continue
+    return None
 
 # ====================== JSON 파일에서 주제 불러오기 ======================
 def load_topics_from_json(file_path="topics.json"):
@@ -31,18 +74,17 @@ def load_topics_from_json(file_path="topics.json"):
         if not os.path.exists(file_path):
             print(f"⚠️ {file_path} 파일을 찾을 수 없습니다. 기본 주제를 사용합니다.")
             return [{"category": "ETF가이드", "topic": "2026년 처음 시작하는 ETF 완벽 가이드"}]
-            
+
         with open(file_path, 'r', encoding='utf-8') as f:
             topics_data = json.load(f)
             return topics_data
-            
+
     except json.JSONDecodeError:
         print(f"❌ {file_path} 파일의 JSON 형식이 잘못되었습니다. 쉼표나 괄호를 확인해주세요.")
         return [{"category": "ETF가이드", "topic": "2026년 처음 시작하는 ETF 완벽 가이드"}]
     except Exception as e:
         print(f"❌ 주제를 불러오는 중 오류 발생: {e}")
         return [{"category": "ETF가이드", "topic": "2026년 처음 시작하는 ETF 완벽 가이드"}]
-
 
 def convert_markdown_to_html(text):
     text = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', text)
@@ -78,45 +120,45 @@ def get_etf_topic():
     published_titles = get_published_titles()
     topics_list = load_topics_from_json("topics.json")
     random.shuffle(topics_list)
-    
+
     for item in topics_list:
         category = item.get("category", "ETF가이드")
         topic = item.get("topic", "")
-        
+
         if not topic: continue
-        
+
         topic_lower = topic.lower()
         is_duplicate = any(topic_lower in pub or pub in topic_lower for pub in published_titles if pub)
         if not is_duplicate:
             return category, topic
-            
+
     return "ETF가이드", "2026년 처음 시작하는 ETF 완벽 가이드"
 
 # ====================== Hugging Face 이미지 생성 ======================
 def generate_image_hf(prompt):
     print(f"🎨 Hugging Face 이미지 생성 시작...")
-    
+
     if not HF_TOKEN:
         print("❌ HF_TOKEN이 없습니다. 환경변수(.env 또는 Github Secrets)를 확인해주세요.")
         return None
 
     headers = {"Authorization": f"Bearer {HF_TOKEN}"}
     payload = {"inputs": prompt}
-    
+
     models = [
         "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
         "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0"
     ]
-    
+
     for model_url in models:
         model_name = model_url.split('/')[-1]
         print(f"📍 시도 중인 모델: {model_name}")
         max_retries = 6
-        
+
         for attempt in range(max_retries):
             try:
                 response = requests.post(model_url, headers=headers, json=payload, timeout=40)
-                
+
                 if response.status_code == 200:
                     image_bytes = response.content
                     print(f"✅ 이미지 생성 성공! (크기: {len(image_bytes)//1024}KB)")
@@ -139,7 +181,7 @@ def generate_image_hf(prompt):
             except Exception as e:
                 print(f"   ❌ 예기치 않은 오류: {e}")
                 break
-                
+
     print("❌ 모든 모델에서 이미지 생성에 실패했습니다.")
     return None
 
@@ -149,7 +191,7 @@ def upload_image_to_imgbb(image_bytes):
     if not IMGBB_API_KEY:
         print("❌ IMGBB_API_KEY가 없습니다.")
         return None
-        
+
     try:
         url = "https://api.imgbb.com/1/upload"
         payload = {
@@ -158,7 +200,7 @@ def upload_image_to_imgbb(image_bytes):
         }
         response = requests.post(url, data=payload, timeout=30)
         response.raise_for_status()
-        
+
         img_url = response.json()["data"]["url"]
         print(f"✅ ImgBB 업로드 성공: {img_url}")
         return img_url
@@ -170,17 +212,17 @@ def generate_and_upload_image(image_prompt):
     safe_prompt = re.sub(r'[^a-zA-Z0-9\s,]', '', image_prompt).strip()
     enhanced_prompt = f"A high-quality, trustworthy flat design illustration for a finance and investment blog. {safe_prompt}. Professional teal and deep blue colors, clean lines, upward trending charts, wealth growth, highly detailed."
     print(f"🎨 이미지 프롬프트: {enhanced_prompt[:80]}...")
-    
+
     image_bytes = generate_image_hf(enhanced_prompt)
     if image_bytes:
         img_url = upload_image_to_imgbb(image_bytes)
         if img_url:
             return img_url
-            
+
     print("⚠️ 커스텀 이미지 생성/업로드 실패로 기본 이미지를 사용합니다.")
     return "https://images.unsplash.com/photo-1611974789855-9c2a0a7236a3?w=1024&q=80"
 
-# ====================== 콘텐츠 생성 (SEO 및 체류시간 극대화 프롬프트) ======================
+# ====================== 콘텐츠 생성 (기존 로직 유지 + 3모델 백오프 적용) ======================
 def generate_content(category, topic):
     print(f"✍️ SEO 최적화 글, 태그, 프롬프트 동시 생성 중: [{category}] {topic}...")
 
@@ -272,45 +314,30 @@ def generate_content(category, topic):
     </article>
     """
 
-    max_retries = 3 
-    for attempt in range(max_retries):
-        try:
-            payload = {"contents": [{"parts": [{"text": prompt}]}]}
-            response = requests.post(GEMINI_TEXT_URL, json=payload, timeout=90)
-            response.raise_for_status() 
-            
-            content = response.json()['candidates'][0]['content']['parts'][0]['text']
-            content = convert_markdown_to_html(content.replace('```html', '').replace('```', ''))
+    # 새로운 지수 백오프 기반 함수 호출
+    content = call_gemini_with_retry(prompt)
+    
+    if not content:
+        return None, None, "", [], ""
 
-            image_prompt, dynamic_tags, meta_desc = "", [], ""
+    content = convert_markdown_to_html(content.replace('```html', '').replace('```', ''))
 
-            img_match = re.search(r'\[FEATURED_IMAGE_PROMPT:\s*(.*?)\]', content)
-            if img_match: image_prompt = img_match.group(1).strip()
+    image_prompt, dynamic_tags, meta_desc = "", [], ""
 
-            tag_match = re.search(r'\[TAGS:\s*(.*?)\]', content)
-            if tag_match: dynamic_tags = [t.strip() for t in tag_match.group(1).split(',')]
-            
-            meta_match = re.search(r'\[META_DESC:\s*(.*?)\]', content)
-            if meta_match: meta_desc = meta_match.group(1).strip()
+    img_match = re.search(r'\[FEATURED_IMAGE_PROMPT:\s*(.*?)\]', content)
+    if img_match: image_prompt = img_match.group(1).strip()
 
-            article_start = content.find('<article>')
-            body = content[article_start:].strip() if article_start != -1 else content
-            title = body[body.find('<h1>')+4 : body.find('</h1>')].strip() if '<h1>' in body else topic
+    tag_match = re.search(r'\[TAGS:\s*(.*?)\]', content)
+    if tag_match: dynamic_tags = [t.strip() for t in tag_match.group(1).split(',')]
 
-            return title, body, image_prompt, dynamic_tags, meta_desc
+    meta_match = re.search(r'\[META_DESC:\s*(.*?)\]', content)
+    if meta_match: meta_desc = meta_match.group(1).strip()
 
-        except requests.exceptions.HTTPError as e:
-            if response.status_code in [500, 502, 503, 504]:
-                print(f"   ⏳ 구글 서버 지연(503). 10초 대기 후 재시도 중... ({attempt+1}/{max_retries})")
-                time.sleep(10) 
-            else:
-                print(f"❌ API 오류: {e}")
-                break
-        except Exception as e:
-            print(f"❌ 텍스트 생성 예기치 않은 오류: {e}")
-            break
+    article_start = content.find('<article>')
+    body = content[article_start:].strip() if article_start != -1 else content
+    title = body[body.find('<h1>')+4 : body.find('</h1>')].strip() if '<h1>' in body else topic
 
-    return None, None, "", [], ""
+    return title, body, image_prompt, dynamic_tags, meta_desc
 
 # ====================== 블로거 포스팅 ======================
 def post_to_blogger(title, content, image_url, dynamic_tags, category):
@@ -318,15 +345,24 @@ def post_to_blogger(title, content, image_url, dynamic_tags, category):
 
     service = get_blogger_service()
     blog_id = os.environ["BLOGGER_BLOG_ID"]
-    
+
     labels = ["ETF평생학교"] + [category] + dynamic_tags
     labels = list(dict.fromkeys(labels))[:6] 
-    
+
     rating_val = round(random.uniform(4.7, 5.0), 1)
     rates_count = random.randint(120, 2980)
-    
+
     styled_content = f"""
+    <div class="reading-progress-container">
+      <div class="reading-progress-bar" id="myProgressBar"></div>
+    </div>
+
     <style>
+      /* 프로그레스 바 CSS */
+      .reading-progress-container {{ position: fixed; top: 0; left: 0; width: 100%; height: 5px; z-index: 9999; background: transparent; }}
+      .reading-progress-bar {{ height: 100%; width: 0%; background: linear-gradient(to right, #0b3d60, #117864); transition: width 0.1s ease-out; }}
+      
+      /* 기존 본문 CSS */
       .etf-content {{ font-family: 'Noto Sans KR', sans-serif; color: #2c3e50; line-height: 1.8; letter-spacing: -0.3px; }}
       .etf-content h2 {{ margin-top: 60px; margin-bottom: 20px; font-size: 1.6em; border-bottom: 3px solid #0b3d60; padding-bottom: 10px; font-weight: 800; color: #0b3d60; }}
       .etf-content h3 {{ margin-top: 45px; margin-bottom: 15px; font-size: 1.3em; color: #117864; font-weight: bold; border-left: 4px solid #117864; padding-left: 10px; }}
@@ -386,10 +422,22 @@ def post_to_blogger(title, content, image_url, dynamic_tags, category):
         </div>
       </div>
     </div>
+
+    <script>
+      window.onscroll = function() {{
+        var winScroll = document.body.scrollTop || document.documentElement.scrollTop;
+        var height = document.documentElement.scrollHeight - document.documentElement.clientHeight;
+        var scrolled = (winScroll / height) * 100;
+        var progressBar = document.getElementById("myProgressBar");
+        if(progressBar) {{
+          progressBar.style.width = scrolled + "%";
+        }}
+      }};
+    </script>
     """
-    
+
     body = {"kind": "blogger#post", "title": title[:100], "content": styled_content, "labels": labels}
-    
+
     try:
         service.posts().insert(blogId=blog_id, body=body, isDraft=False).execute()
         print(f"✅ 포스팅 성공! 태그: {labels} | 평점: {rating_val} ({rates_count} rates)")
@@ -398,12 +446,12 @@ def post_to_blogger(title, content, image_url, dynamic_tags, category):
 
 if __name__ == "__main__":
     print(f"\n{'='*70}\n🏫 ETF 평생학교 Auto Post 시작\n{'='*70}\n")
-    
+
     category, topic = get_etf_topic() 
-    
-    # meta_desc 변수 추가 수신
+
+    # meta_desc 등 기존 다중 변수 파싱 그대로 유지
     title, body, image_prompt, dynamic_tags, meta_desc = generate_content(category, topic)
-    
+
     if title and body:
         final_image_url = generate_and_upload_image(image_prompt)
         post_to_blogger(title, body, final_image_url, dynamic_tags, category)
