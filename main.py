@@ -27,7 +27,7 @@ IMGBB_API_KEY = os.environ.get("IMGBB_API_KEY")
 GEMINI_MODELS = [
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
-    "gemini-3-flash-preview", # 최신 모델/프리뷰 버전 등 필요에 따라 수정 가능
+    "gemini-3-flash-preview", 
 ]
 
 # 📌 재시도 설정 (지수 백오프)
@@ -209,9 +209,11 @@ def upload_image_to_imgbb(image_bytes):
         return None
 
 def generate_and_upload_image(image_prompt):
-    safe_prompt = re.sub(r'[^a-zA-Z0-9\s,]', '', image_prompt).strip()
-    enhanced_prompt = f"A high-quality, trustworthy flat design illustration for a finance and investment blog. {safe_prompt}. Professional teal and deep blue colors, clean lines, upward trending charts, wealth growth, highly detailed."
-    print(f"🎨 이미지 프롬프트: {enhanced_prompt[:80]}...")
+    safe_prompt = re.sub(r'[^a-zA-Z0-9\s,.]', '', image_prompt).strip()
+    
+    # 📌 제약이 강했던 스타일 템플릿 제거하고 범용적인 고화질 키워드로 변경
+    enhanced_prompt = f"Professional digital art for a finance and investment blog, {safe_prompt}, cinematic lighting, visually stunning, clean composition, high resolution, 8k, highly detailed."
+    print(f"🎨 최종 이미지 프롬프트: {enhanced_prompt[:120]}...")
 
     image_bytes = generate_image_hf(enhanced_prompt)
     if image_bytes:
@@ -222,7 +224,7 @@ def generate_and_upload_image(image_prompt):
     print("⚠️ 커스텀 이미지 생성/업로드 실패로 기본 이미지를 사용합니다.")
     return "https://images.unsplash.com/photo-1611974789855-9c2a0a7236a3?w=1024&q=80"
 
-# ====================== 콘텐츠 생성 (기존 로직 유지 + 3모델 백오프 적용) ======================
+# ====================== 콘텐츠 생성 ======================
 def generate_content(category, topic):
     print(f"✍️ SEO 최적화 글, 태그, 프롬프트 동시 생성 중: [{category}] {topic}...")
 
@@ -243,7 +245,12 @@ def generate_content(category, topic):
        - 독자의 검색 의도를 충족시키는 '자주 묻는 질문(FAQ) 스키마'를 반드시 JSON-LD 형태로 코드 블록 없이 HTML 내에 스크립트 태그로 포함하세요.
 
     --- CRITICAL REQUIREMENTS ---
-    1. Image Prompt: 썸네일 생성을 위해 이 글을 완벽히 표현하는 영단어 10개 나열 (Finance, modern, professional, high-quality 필수 포함).
+    1. Image Prompt: 이 글의 핵심 주제를 가장 잘 나타내는 **은유적이고 다채로운 장면**을 영어로 1~2문장 묘사하세요. 단순한 단어 나열이나 뻔한 주식 차트 이미지는 절대 피하세요. 
+       [작성 예시 - 주제에 맞춰 아래와 같은 느낌으로 작성]
+       - 하락장/위기: "A small glowing boat navigating through a stormy dark ocean, dramatic lighting, cinematic."
+       - 은퇴/노후 준비: "An elderly couple happily walking in a sunlit golden wheat field, peaceful, warm sunset."
+       - AI/혁신 기술 ETF: "A futuristic glowing microchip floating in a cyberpunk city, neon blue and purple lights."
+       - 배당금/지속적 수익: "A beautifully glowing golden tree dropping coins into a quiet pond, magical realistic."
     2. Tags: 이 글의 '상세 내용'과 직결되며 검색량이 높은 구체적인 랜덤 태그 정확히 3개 생성.
     3. Meta Description: 구글 검색 결과에 노출될 150자 이내의 매력적인 요약문.
     4. Formatting: ONLY HTML tags (<h2>, <h3>, <p>, <ul>, <li>, <strong>, <blockquote>, <script>). DO NOT use Markdown formatting anywhere.
@@ -314,9 +321,8 @@ def generate_content(category, topic):
     </article>
     """
 
-    # 새로운 지수 백오프 기반 함수 호출
     content = call_gemini_with_retry(prompt)
-    
+
     if not content:
         return None, None, "", [], ""
 
@@ -449,7 +455,6 @@ if __name__ == "__main__":
 
     category, topic = get_etf_topic() 
 
-    # meta_desc 등 기존 다중 변수 파싱 그대로 유지
     title, body, image_prompt, dynamic_tags, meta_desc = generate_content(category, topic)
 
     if title and body:
