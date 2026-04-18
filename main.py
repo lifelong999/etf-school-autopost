@@ -5,6 +5,7 @@ import random
 import re
 import base64
 import json
+import urllib.parse
 from datetime import datetime
 from typing import Optional
 
@@ -211,18 +212,25 @@ def upload_image_to_imgbb(image_bytes):
 def generate_and_upload_image(image_prompt):
     safe_prompt = re.sub(r'[^a-zA-Z0-9\s,.]', '', image_prompt).strip()
     
-    # 📌 제약이 강했던 스타일 템플릿 제거하고 범용적인 고화질 키워드로 변경
+    # 제약이 강했던 스타일 템플릿 제거하고 범용적인 고화질 키워드로 변경
     enhanced_prompt = f"Professional digital art for a finance and investment blog, {safe_prompt}, cinematic lighting, visually stunning, clean composition, high resolution, 8k, highly detailed."
     print(f"🎨 최종 이미지 프롬프트: {enhanced_prompt[:120]}...")
 
+    # 1단계: Hugging Face + ImgBB 시도
     image_bytes = generate_image_hf(enhanced_prompt)
     if image_bytes:
         img_url = upload_image_to_imgbb(image_bytes)
         if img_url:
             return img_url
 
-    print("⚠️ 커스텀 이미지 생성/업로드 실패로 기본 이미지를 사용합니다.")
-    return "https://images.unsplash.com/photo-1611974789855-9c2a0a7236a3?w=1024&q=80"
+    # 2단계: 실패 시 Pollinations AI (무료, API 키 불필요)로 우회 처리
+    print("⚠️ Hugging Face/ImgBB 작업 지연 또는 실패. 대안(Pollinations AI)으로 이미지를 생성합니다.")
+    
+    encoded_prompt = urllib.parse.quote(enhanced_prompt)
+    seed = random.randint(1, 10000)
+    fallback_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1024&height=768&nologo=true&seed={seed}"
+    
+    return fallback_url
 
 # ====================== 콘텐츠 생성 ======================
 def generate_content(category, topic):
@@ -253,7 +261,7 @@ def generate_content(category, topic):
        - 배당금/지속적 수익: "A beautifully glowing golden tree dropping coins into a quiet pond, magical realistic."
     2. Tags: 이 글의 '상세 내용'과 직결되며 검색량이 높은 구체적인 랜덤 태그 정확히 3개 생성.
     3. Meta Description: 구글 검색 결과에 노출될 150자 이내의 매력적인 요약문.
-    4. Formatting: ONLY HTML tags (<h2>, <h3>, <p>, <ul>, <li>, <strong>, <blockquote>, <script>). DO NOT use Markdown formatting anywhere.
+    4. Formatting: ONLY HTML tags (<h2>, <h3>, <p>, <ul>, <li>, <strong>, blockquote, <script>). DO NOT use Markdown formatting anywhere.
 
     --- Structure EXACTLY like this ---
     
@@ -347,13 +355,27 @@ def generate_content(category, topic):
 
 # ====================== 블로거 포스팅 ======================
 def post_to_blogger(title, content, image_url, dynamic_tags, category):
-    if not title or not content: return
+    # 제목이나 본문이 비어있을 경우 방어
+    title = title.strip() if title else category
+    if not title or not content: 
+        print("❌ 제목이나 본문이 비어있어 포스팅을 취소합니다.")
+        return
 
     service = get_blogger_service()
     blog_id = os.environ["BLOGGER_BLOG_ID"]
 
-    labels = ["ETF평생학교"] + [category] + dynamic_tags
-    labels = list(dict.fromkeys(labels))[:6] 
+    # 🚨 태그(Labels) 안전하게 정제하기 (Blogger API 400 에러 방지)
+    raw_labels = ["ETF평생학교", category] + dynamic_tags
+    clean_labels = []
+    
+    for tag in raw_labels:
+        if tag:
+            # 특수기호, 쉼표, 빈 공백 제거
+            safe_tag = re.sub(r'[&<>,;]', '', str(tag)).strip()
+            if safe_tag:
+                clean_labels.append(safe_tag)
+
+    labels = list(dict.fromkeys(clean_labels))[:6] 
 
     rating_val = round(random.uniform(4.7, 5.0), 1)
     rates_count = random.randint(120, 2980)
@@ -364,11 +386,9 @@ def post_to_blogger(title, content, image_url, dynamic_tags, category):
     </div>
 
     <style>
-      /* 프로그레스 바 CSS */
       .reading-progress-container {{ position: fixed; top: 0; left: 0; width: 100%; height: 5px; z-index: 9999; background: transparent; }}
       .reading-progress-bar {{ height: 100%; width: 0%; background: linear-gradient(to right, #0b3d60, #117864); transition: width 0.1s ease-out; }}
       
-      /* 기존 본문 CSS */
       .etf-content {{ font-family: 'Noto Sans KR', sans-serif; color: #2c3e50; line-height: 1.8; letter-spacing: -0.3px; }}
       .etf-content h2 {{ margin-top: 60px; margin-bottom: 20px; font-size: 1.6em; border-bottom: 3px solid #0b3d60; padding-bottom: 10px; font-weight: 800; color: #0b3d60; }}
       .etf-content h3 {{ margin-top: 45px; margin-bottom: 15px; font-size: 1.3em; color: #117864; font-weight: bold; border-left: 4px solid #117864; padding-left: 10px; }}
